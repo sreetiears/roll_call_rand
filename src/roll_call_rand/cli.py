@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
+from roll_call_rand import web
 from roll_call_rand.engine import RollCallEngine
 from roll_call_rand.exceptions import RollCallError
 from roll_call_rand.models import RollCallContext, RollCallResult
@@ -69,6 +70,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="列出当前已注册的所有权重策略并退出",
     )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="启动本地零依赖 Web 点名服务",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Web 服务监听主机地址（默认: 127.0.0.1）",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Web 服务监听端口（默认: 8000，范围 0~65535）",
+    )
     return parser
 
 
@@ -118,11 +135,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     registry = build_default_registry()
 
+    if args.serve and args.list_strategies:
+        print("错误: --serve 与 --list-strategies 不能同时使用", file=sys.stderr)
+        return 1
+
     if args.list_strategies:
         print("当前可用权重策略:")
         for name, desc in registry.list_strategies():
             suffix = f" — {desc}" if desc else ""
             print(f"  * {name}{suffix}")
+        return 0
+
+    if args.serve:
+        if not 0 <= args.port <= 65535:
+            print(f"错误: --port 必须在 0~65535 之间，当前为: {args.port}", file=sys.stderr)
+            return 1
+        try:
+            repo = JsonMemberRepository(Path(args.roster))
+            # shortcut: json_repo.py 不在本次改动范围内，兜底其处理 null 成员时的 AttributeError
+            try:
+                repo.load_members()
+            except AttributeError as exc:
+                raise ValueError("成员名单格式非法，请检查 JSON 内容") from exc
+            web.serve(repo, registry, host=args.host, port=args.port)
+        except KeyboardInterrupt:
+            return 0
+        except (RollCallError, ValueError, OSError) as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 1
         return 0
 
     try:
